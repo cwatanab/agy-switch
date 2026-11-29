@@ -4,9 +4,9 @@ package shim
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
-	"unicode/utf16"
 )
 
 func TestBuildLaunchCommandLine(t *testing.T) {
@@ -39,26 +39,35 @@ func TestBuildLaunchCommandLine(t *testing.T) {
 	}
 }
 
-func TestCreateWindowsEnvBlock(t *testing.T) {
-	empty := createWindowsEnvBlock(nil)
-	if len(empty) != 2 || empty[0] != 0 || empty[1] != 0 {
-		t.Fatalf("empty env block = %v, want [0 0]", empty)
+func TestNewRealAgyCmd_InheritsConsole(t *testing.T) {
+	env := []string{"FOO=bar", "HTTPS_PROXY=http://127.0.0.1:8080"}
+	cmd := newRealAgyCmd(`C:\Program Files\Antigravity\agy.exe`, []string{"--model", "gemini"}, env)
+	if cmd.Stdin != os.Stdin || cmd.Stdout != os.Stdout || cmd.Stderr != os.Stderr {
+		t.Fatal("expected stdio to be attached to current console")
+	}
+	if cmd.SysProcAttr == nil {
+		t.Fatal("expected non-nil SysProcAttr")
+	}
+	if cmd.SysProcAttr.CreationFlags != 0 {
+		t.Fatalf("CreationFlags = 0x%x, want 0 (same console, no new window or process group)", cmd.SysProcAttr.CreationFlags)
+	}
+	if cmd.SysProcAttr.HideWindow {
+		t.Fatal("HideWindow should be false")
+	}
+	if want := `"C:\Program Files\Antigravity\agy.exe" --model gemini`; cmd.SysProcAttr.CmdLine != want {
+		t.Fatalf("CmdLine = %q, want %q", cmd.SysProcAttr.CmdLine, want)
+	}
+	if !slices.Equal(cmd.Env, env) {
+		t.Fatalf("Env = %v, want %v", cmd.Env, env)
 	}
 
-	block := createWindowsEnvBlock([]string{"zeta=1", "", "bad\x00=x", "alpha=two", "Beta=3"})
-	if len(block) < 2 || block[len(block)-1] != 0 || block[len(block)-2] != 0 {
-		t.Fatalf("missing double NUL terminator: %v", block)
+	cmdBat := newRealAgyCmd(`C:\Users\alice smith\bin\agy.cmd`, []string{"--help"}, env)
+	if cmdBat.SysProcAttr == nil || cmdBat.SysProcAttr.CreationFlags != 0 || cmdBat.SysProcAttr.HideWindow {
+		t.Fatalf("unexpected SysProcAttr for .cmd: %+v", cmdBat.SysProcAttr)
 	}
-
-	decoded := string(utf16.Decode(block[:len(block)-2]))
-	got := strings.Split(decoded, "\x00")
-	want := []string{"alpha=two", "Beta=3", "zeta=1"}
-	if len(got) != len(want) {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("got[%d] = %q, want %q (all=%q)", i, got[i], want[i], got)
-		}
+	if !strings.Contains(cmdBat.SysProcAttr.CmdLine, `/d /c "`) ||
+		!strings.Contains(cmdBat.SysProcAttr.CmdLine, `C:\Users\alice smith\bin\agy.cmd`) ||
+		!strings.Contains(cmdBat.SysProcAttr.CmdLine, `--help`) {
+		t.Fatalf("unexpected CmdLine for .cmd: %q", cmdBat.SysProcAttr.CmdLine)
 	}
 }

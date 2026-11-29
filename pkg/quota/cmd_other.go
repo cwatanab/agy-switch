@@ -8,9 +8,12 @@ import (
 	"os/exec"
 )
 
-func execUsageCommand(ctx context.Context, agyBin string, args []string, env []string) ([]byte, []byte, error) {
+func execUsageCommand(ctx context.Context, agyBin string, args []string, env []string, workDir string) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, agyBin, args...)
 	cmd.Env = env
+	if workDir != "" {
+		cmd.Dir = workDir
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

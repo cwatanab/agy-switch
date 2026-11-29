@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -59,6 +60,8 @@ type Client struct {
 	useKeyringSwap   bool
 	keyringSlot      chan struct{}
 	findAgy          func(*config.Paths) (string, error)
+	agyBinMu         sync.Mutex
+	cachedAgyBin     string
 	proxyEnv         func() ([]string, error)
 	runUsage         func(ctx context.Context, tok *profile.Token) ([]byte, *profile.Token, error)
 	onTokenRefreshed func(tok *profile.Token)
@@ -272,13 +275,40 @@ func (c *Client) fetchViaCLI(ctx context.Context, tok *profile.Token) (*QuotaInf
 	return info, nil
 }
 
-func (c *Client) runAgyUsage(ctx context.Context, tok *profile.Token) ([]byte, *profile.Token, error) {
+func (c *Client) resolveAgyBin() (string, error) {
+	c.agyBinMu.Lock()
+	cached := c.cachedAgyBin
+	c.agyBinMu.Unlock()
+	if cached != "" {
+		if info, err := os.Stat(cached); err == nil && !info.IsDir() {
+			return cached, nil
+		}
+	}
 	if c.findAgy == nil {
-		return nil, nil, fmt.Errorf("agy binary finder not configured")
+		return "", fmt.Errorf("agy binary finder not configured")
 	}
 	agyBin, err := c.findAgy(c.paths)
 	if err != nil {
-		return nil, nil, fmt.Errorf("locate agy binary: %w", err)
+		return "", fmt.Errorf("locate agy binary: %w", err)
+	}
+	c.agyBinMu.Lock()
+	c.cachedAgyBin = agyBin
+	c.agyBinMu.Unlock()
+	return agyBin, nil
+}
+
+func (c *Client) invalidateAgyBin(bin string) {
+	c.agyBinMu.Lock()
+	if c.cachedAgyBin == bin {
+		c.cachedAgyBin = ""
+	}
+	c.agyBinMu.Unlock()
+}
+
+func (c *Client) runAgyUsage(ctx context.Context, tok *profile.Token) ([]byte, *profile.Token, error) {
+	agyBin, err := c.resolveAgyBin()
+	if err != nil {
+		return nil, nil, err
 	}
 
 	tokBytes, err := marshalTokenForCLI(tok)
@@ -304,14 +334,12 @@ func (c *Client) runAgyUsage(ctx context.Context, tok *profile.Token) ([]byte, *
 		}
 
 		origLive, origErr := c.tokenStore.ReadLive()
-		if origErr != nil && !os.IsNotExist(origErr) {
+		if origErr != nil && !errors.Is(origErr, os.ErrNotExist) {
 			return nil, nil, fmt.Errorf("read live credential before quota check: %w", origErr)
 		}
 		origExists := origErr == nil && len(origLive) > 0
 		if !origExists || !sameTokenGrant(origLive, tok) {
-			if wErr := c.tokenStore.WriteLive(tokBytes); wErr != nil {
-				return nil, nil, fmt.Errorf("stage account credential for quota check: %w", wErr)
-			}
+			// Register restore before writing so a partial store update still rolls back.
 			defer func() {
 				if origExists {
 					_ = c.tokenStore.WriteLive(origLive)
@@ -319,6 +347,9 @@ func (c *Client) runAgyUsage(ctx context.Context, tok *profile.Token) ([]byte, *
 					_ = c.tokenStore.DeleteLive()
 				}
 			}()
+			if wErr := c.tokenStore.WriteLive(tokBytes); wErr != nil {
+				return nil, nil, fmt.Errorf("stage account credential for quota check: %w", wErr)
+			}
 		}
 	} else {
 		select {
@@ -329,27 +360,27 @@ func (c *Client) runAgyUsage(ctx context.Context, tok *profile.Token) ([]byte, *
 		defer func() { <-c.slots }()
 	}
 
-	tmpHome, err := os.MkdirTemp("", "agy-switch-usage-*")
-	if err != nil {
-		return nil, nil, fmt.Errorf("create isolated home: %w", err)
-	}
-	defer os.RemoveAll(tmpHome)
+	isolateHome := shouldIsolateHome(usingKeyringSwap, runtime.GOOS)
+	var tokPath, workDir string
+	overrides := []string{"AGY_SWITCH_NO_REASSERT=1"}
+	if isolateHome {
+		tmpHome, err := os.MkdirTemp("", "agy-switch-usage-*")
+		if err != nil {
+			return nil, nil, fmt.Errorf("create isolated home: %w", err)
+		}
+		defer os.RemoveAll(tmpHome)
 
-	tokDir := filepath.Join(tmpHome, ".gemini", "antigravity-cli")
-	if err := os.MkdirAll(tokDir, 0700); err != nil {
-		return nil, nil, fmt.Errorf("create isolated config dir: %w", err)
-	}
-	tokPath := filepath.Join(tokDir, "antigravity-oauth-token")
-	if err := os.WriteFile(tokPath, tokBytes, 0600); err != nil {
-		return nil, nil, fmt.Errorf("write isolated token: %w", err)
-	}
+		tokDir := filepath.Join(tmpHome, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(tokDir, 0700); err != nil {
+			return nil, nil, fmt.Errorf("create isolated config dir: %w", err)
+		}
+		tokPath = filepath.Join(tokDir, "antigravity-oauth-token")
+		if err := os.WriteFile(tokPath, tokBytes, 0600); err != nil {
+			return nil, nil, fmt.Errorf("write isolated token: %w", err)
+		}
 
-	overrides := []string{
-		"HOME=" + tmpHome,
-		"USERPROFILE=" + tmpHome,
-		"XDG_CONFIG_HOME=" + filepath.Join(tmpHome, ".config"),
-		"XDG_DATA_HOME=" + filepath.Join(tmpHome, ".local", "share"),
-		"AGY_SWITCH_NO_REASSERT=1",
+		overrides = isolatedHomeEnvOverrides(tmpHome)
+		workDir = tmpHome
 	}
 	if !usingKeyringSwap {
 		overrides = append(overrides, "DBUS_SESSION_BUS_ADDRESS=", "GNOME_KEYRING_CONTROL=")
@@ -363,8 +394,11 @@ func (c *Client) runAgyUsage(ctx context.Context, tok *profile.Token) ([]byte, *
 	cmdCtx, cmdCancel := context.WithTimeout(ctx, c.timeout)
 	defer cmdCancel()
 
-	stdout, stderr, err := execUsageCommand(cmdCtx, agyBin, []string{"--output-format", "json", "-p", "/usage"}, mergeEnv(os.Environ(), overrides))
+	stdout, stderr, err := execUsageCommand(cmdCtx, agyBin, []string{"--output-format", "json", "-p", "/usage"}, mergeEnv(os.Environ(), overrides), workDir)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+			c.invalidateAgyBin(agyBin)
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, nil, ctxErr
 		}
@@ -383,27 +417,31 @@ func (c *Client) runAgyUsage(ctx context.Context, tok *profile.Token) ([]byte, *
 
 	var refreshedTok *profile.Token
 	if usingKeyringSwap {
-		if afterLive, rErr := c.tokenStore.ReadLive(); rErr == nil && !bytes.Equal(afterLive, tokBytes) {
-			if parsedTok, pErr := profile.ParseTokenJSON(afterLive); pErr == nil && (parsedTok.AccessToken != "" || parsedTok.RefreshToken != "") {
-				if parsedTok.Email == "" {
-					parsedTok.Email = tok.Email
-				}
-				refreshedTok = parsedTok
-			}
+		if afterLive, rErr := c.tokenStore.ReadLive(); rErr == nil {
+			refreshedTok = parseRefreshedToken(afterLive, tokBytes, tok.Email)
 		}
 	}
-	if refreshedTok == nil {
-		if afterBytes, rErr := os.ReadFile(tokPath); rErr == nil && !bytes.Equal(afterBytes, tokBytes) {
-			if parsedTok, pErr := profile.ParseTokenJSON(afterBytes); pErr == nil && (parsedTok.AccessToken != "" || parsedTok.RefreshToken != "") {
-				if parsedTok.Email == "" {
-					parsedTok.Email = tok.Email
-				}
-				refreshedTok = parsedTok
-			}
+	if refreshedTok == nil && tokPath != "" {
+		if afterBytes, rErr := os.ReadFile(tokPath); rErr == nil {
+			refreshedTok = parseRefreshedToken(afterBytes, tokBytes, tok.Email)
 		}
 	}
 
 	return stdout, refreshedTok, nil
+}
+
+func parseRefreshedToken(afterBytes, origBytes []byte, fallbackEmail string) *profile.Token {
+	if len(afterBytes) == 0 || bytes.Equal(afterBytes, origBytes) {
+		return nil
+	}
+	parsedTok, err := profile.ParseTokenJSON(afterBytes)
+	if err != nil || (parsedTok.AccessToken == "" && parsedTok.RefreshToken == "") {
+		return nil
+	}
+	if parsedTok.Email == "" {
+		parsedTok.Email = fallbackEmail
+	}
+	return parsedTok
 }
 
 func sameTokenGrant(liveBytes []byte, tok *profile.Token) bool {
@@ -447,25 +485,92 @@ func marshalTokenForCLI(tok *profile.Token) ([]byte, error) {
 	return json.Marshal(obj)
 }
 
-func mergeEnv(base, overrides []string) []string {
-	idx := make(map[string]int, len(base)+len(overrides))
-	out := make([]string, 0, len(base)+len(overrides))
-	keyOf := func(kv string) string {
-		k, _, _ := strings.Cut(kv, "=")
-		if runtime.GOOS == "windows" {
-			return strings.ToUpper(k)
-		}
-		return k
+func shouldIsolateHome(usingKeyringSwap bool, goos string) bool {
+	return !(usingKeyringSwap && goos == "windows")
+}
+
+func isolatedHomeEnvOverrides(tmpHome string) []string {
+	overrides := []string{
+		"HOME=" + tmpHome,
+		"USERPROFILE=" + tmpHome,
+		"XDG_CONFIG_HOME=" + filepath.Join(tmpHome, ".config"),
+		"XDG_DATA_HOME=" + filepath.Join(tmpHome, ".local", "share"),
+		"AGY_SWITCH_NO_REASSERT=1",
 	}
-	for _, list := range [][]string{base, overrides} {
-		for _, kv := range list {
-			k := keyOf(kv)
-			if pos, ok := idx[k]; ok {
-				out[pos] = kv
-			} else {
-				idx[k] = len(out)
-				out = append(out, kv)
+	if runtime.GOOS == "windows" {
+		if drive, homePath, ok := splitWindowsDriveHome(tmpHome); ok {
+			overrides = append(overrides, "HOMEDRIVE="+drive, "HOMEPATH="+homePath)
+		}
+	}
+	return overrides
+}
+
+func splitWindowsDriveHome(path string) (drive, homePath string, ok bool) {
+	if len(path) < 2 || path[1] != ':' || !((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) {
+		return "", "", false
+	}
+	drive = path[:2]
+	homePath = path[2:]
+	if homePath == "" {
+		homePath = `\`
+	}
+	return drive, homePath, true
+}
+
+func mergeEnv(base, overrides []string) []string {
+	if len(overrides) == 0 {
+		out := make([]string, len(base))
+		copy(out, base)
+		return out
+	}
+	type overrideEntry struct {
+		key  string
+		kv   string
+		used bool
+	}
+	sameKey := func(a, b string) bool {
+		if runtime.GOOS == "windows" {
+			return strings.EqualFold(a, b)
+		}
+		return a == b
+	}
+	deduped := make([]overrideEntry, 0, len(overrides))
+	for _, kv := range overrides {
+		k, _, _ := strings.Cut(kv, "=")
+		replaced := false
+		for i := range deduped {
+			if sameKey(deduped[i].key, k) {
+				deduped[i].kv = kv
+				replaced = true
+				break
 			}
+		}
+		if !replaced {
+			deduped = append(deduped, overrideEntry{key: k, kv: kv})
+		}
+	}
+	out := make([]string, 0, len(base)+len(deduped))
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		match := -1
+		for i := range deduped {
+			if sameKey(deduped[i].key, k) {
+				match = i
+				break
+			}
+		}
+		if match < 0 {
+			out = append(out, kv)
+			continue
+		}
+		if !deduped[match].used {
+			out = append(out, deduped[match].kv)
+			deduped[match].used = true
+		}
+	}
+	for _, o := range deduped {
+		if !o.used {
+			out = append(out, o.kv)
 		}
 	}
 	return out

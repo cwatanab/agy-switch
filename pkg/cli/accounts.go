@@ -2,8 +2,10 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"time"
@@ -86,7 +88,16 @@ func (a *app) pickAndLaunch(cmd *cobra.Command, args []string) error {
 		}
 		cmd.Printf("Switched to profile: %s\n", selected)
 		a.warnRunningAgy(cmd)
-		return a.deps.StartAgy(paths, nil)
+		if err := a.deps.StartAgy(paths, nil); err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				cmd.SilenceUsage = true
+				cmd.SilenceErrors = true
+				return childExitError{code: exitErr.ExitCode()}
+			}
+			return err
+		}
+		return nil
 	}
 	return nil
 }

@@ -37,18 +37,42 @@ type cliUsageBucket struct {
 }
 
 func parseCLIUsage(raw []byte) (*cliUsageResponse, error) {
-	idx := bytes.IndexByte(raw, '{')
-	if idx < 0 {
-		return nil, fmt.Errorf("agy /usage output contained no JSON object")
+	var firstValid *cliUsageResponse
+	for i := 0; i < len(raw); {
+		rel := bytes.IndexByte(raw[i:], '{')
+		if rel < 0 {
+			break
+		}
+		i += rel
+		dec := json.NewDecoder(bytes.NewReader(raw[i:]))
+		var resp cliUsageResponse
+		if err := dec.Decode(&resp); err != nil {
+			i++
+			continue
+		}
+		if resp.Command.Name != "" || len(resp.Command.Data.Groups) > 0 || resp.Status != "" {
+			if resp.Status != "" && !strings.EqualFold(resp.Status, "SUCCESS") {
+				return nil, fmt.Errorf("agy /usage returned status %q", resp.Status)
+			}
+			return &resp, nil
+		}
+		if firstValid == nil {
+			r := resp
+			firstValid = &r
+		}
+		if off := int(dec.InputOffset()); off > 0 {
+			i += off
+		} else {
+			i++
+		}
 	}
-	var resp cliUsageResponse
-	if err := json.Unmarshal(raw[idx:], &resp); err != nil {
-		return nil, fmt.Errorf("decode agy /usage JSON: %w", err)
+	if firstValid != nil {
+		if firstValid.Status != "" && !strings.EqualFold(firstValid.Status, "SUCCESS") {
+			return nil, fmt.Errorf("agy /usage returned status %q", firstValid.Status)
+		}
+		return firstValid, nil
 	}
-	if resp.Status != "" && !strings.EqualFold(resp.Status, "SUCCESS") {
-		return nil, fmt.Errorf("agy /usage returned status %q", resp.Status)
-	}
-	return &resp, nil
+	return nil, fmt.Errorf("agy /usage output contained no JSON object")
 }
 
 func normalizeResetTime(raw string) string {

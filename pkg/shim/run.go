@@ -95,7 +95,7 @@ func prepareRealAgy(paths *config.Paths) (string, []string, error) {
 	return realAgy, append(os.Environ(), proxyEnv...), nil
 }
 
-// StartRealAgy launches the real agy binary and exits agy-switch without waiting.
+// StartRealAgy launches the real agy binary in the current terminal (replacing the process via exec on Unix, or running attached in the same console on Windows).
 func StartRealAgy(paths *config.Paths, args []string) error {
 	realAgy, env, err := prepareRealAgy(paths)
 	if err != nil {
@@ -110,11 +110,7 @@ func ExecuteRealAgy(paths *config.Paths, args []string) (int, error) {
 		return 1, err
 	}
 
-	cmd := exec.Command(realAgy, args...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Env = env
+	cmd := newRealAgyCmd(realAgy, args, env)
 
 	// Signal handling
 	sigChan := make(chan os.Signal, 1)

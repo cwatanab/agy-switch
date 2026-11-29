@@ -215,11 +215,13 @@ func TestClient_RunAgyUsage_IsolatedHomeAndTokenRefresh(t *testing.T) {
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args.txt")
 	homeFile := filepath.Join(dir, "home.txt")
+	pwdFile := filepath.Join(dir, "pwd.txt")
 	permFile := filepath.Join(dir, "perm.txt")
 	script := filepath.Join(dir, "mock-agy")
 	scriptBody := `#!/bin/sh
 printf '%s\n' "$@" > "$TEST_ARGS_FILE"
 printf '%s' "$HOME" > "$TEST_HOME_FILE"
+pwd > "$TEST_PWD_FILE"
 TOK="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
 ls -l "$TOK" > "$TEST_PERM_FILE"
 cat <<'JSON' > "$TOK"
@@ -232,6 +234,7 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
 	}
 	t.Setenv("TEST_ARGS_FILE", argsFile)
 	t.Setenv("TEST_HOME_FILE", homeFile)
+	t.Setenv("TEST_PWD_FILE", pwdFile)
 	t.Setenv("TEST_PERM_FILE", permFile)
 
 	// Set a sentinel live HOME to prove runAgyUsage does not touch it.
@@ -268,6 +271,19 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
 	gotHome, err := os.ReadFile(homeFile)
 	if err != nil || string(gotHome) == realHome {
 		t.Fatalf("agy used real HOME instead of isolated temp dir: %q", gotHome)
+	}
+	gotPwdBytes, err := os.ReadFile(pwdFile)
+	if err != nil {
+		t.Fatalf("read pwd file: %v", err)
+	}
+	gotPwd := strings.TrimSpace(string(gotPwdBytes))
+	if gotPwd == "" {
+		t.Fatal("expected non-empty working directory")
+	}
+	resolvedHome := filepath.Clean(string(gotHome))
+	resolvedPwd := filepath.Clean(gotPwd)
+	if resolvedHome != resolvedPwd {
+		t.Fatalf("working directory %q does not match isolated temp home %q", resolvedPwd, resolvedHome)
 	}
 	if _, err := os.Stat(string(gotHome)); !os.IsNotExist(err) {
 		t.Fatalf("expected isolated temp home %q to be cleaned up", gotHome)

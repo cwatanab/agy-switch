@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -37,7 +38,7 @@ type credential struct {
 	Comment            *uint16
 	LastWritten        windows.Filetime
 	CredentialBlobSize uint32
-	CredentialBlob     uintptr
+	CredentialBlob     *byte
 	Persist            uint32
 	AttributeCount     uint32
 	Attributes         uintptr
@@ -67,7 +68,10 @@ func (w *WindowsKeyringStore) ReadLive() ([]byte, error) {
 		)
 		if r1 != 0 && credPtr != nil {
 			defer procCredFree.Call(uintptr(unsafe.Pointer(credPtr)))
-			rawBytes := unsafe.Slice((*byte)(unsafe.Pointer(credPtr.CredentialBlob)), credPtr.CredentialBlobSize)
+			var rawBytes []byte
+			if credPtr.CredentialBlob != nil && credPtr.CredentialBlobSize > 0 {
+				rawBytes = unsafe.Slice(credPtr.CredentialBlob, credPtr.CredentialBlobSize)
+			}
 			raw := string(rawBytes)
 			// Backward compatibility: if previous buggy version wrote base64 prefix
 			if strings.HasPrefix(raw, goKeyringPrefix) {
@@ -82,6 +86,7 @@ func (w *WindowsKeyringStore) ReadLive() ([]byte, error) {
 			return res, nil
 		}
 	}
+	runtime.KeepAlive(targetPtr)
 	return w.fallback.ReadLive()
 }
 
@@ -96,7 +101,7 @@ func (w *WindowsKeyringStore) WriteLive(data []byte) error {
 			TargetName:         targetPtr,
 			Comment:            nil,
 			CredentialBlobSize: uint32(len(data)),
-			CredentialBlob:     uintptr(unsafe.Pointer(&data[0])),
+			CredentialBlob:     &data[0],
 			Persist:            credPersistLocalMachine,
 			UserName:           userPtr,
 		}
@@ -104,6 +109,10 @@ func (w *WindowsKeyringStore) WriteLive(data []byte) error {
 			uintptr(unsafe.Pointer(&cred)),
 			0,
 		)
+		runtime.KeepAlive(targetPtr)
+		runtime.KeepAlive(userPtr)
+		runtime.KeepAlive(data)
+		runtime.KeepAlive(&cred)
 		if r1 == 0 {
 			credErr = fmt.Errorf("CredWriteW failed: %v", callErr)
 		}
@@ -123,6 +132,7 @@ func (w *WindowsKeyringStore) DeleteLive() error {
 			uintptr(credTypeGeneric),
 			0,
 		)
+		runtime.KeepAlive(targetPtr)
 		if result == 0 && !errors.Is(callErr, windows.ERROR_NOT_FOUND) {
 			credErr = fmt.Errorf("delete Windows credential: %w", callErr)
 		}
