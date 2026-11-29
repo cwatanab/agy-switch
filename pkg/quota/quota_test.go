@@ -221,7 +221,7 @@ func TestClient_RunAgyUsage_IsolatedHomeAndTokenRefresh(t *testing.T) {
 	scriptBody := `#!/bin/sh
 printf '%s\n' "$@" > "$TEST_ARGS_FILE"
 printf '%s' "$HOME" > "$TEST_HOME_FILE"
-pwd > "$TEST_PWD_FILE"
+pwd -P > "$TEST_PWD_FILE"
 TOK="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
 ls -l "$TOK" > "$TEST_PERM_FILE"
 cat <<'JSON' > "$TOK"
@@ -280,8 +280,19 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
 	if gotPwd == "" {
 		t.Fatal("expected non-empty working directory")
 	}
-	resolvedHome := filepath.Clean(string(gotHome))
-	resolvedPwd := filepath.Clean(gotPwd)
+	canonicalPath := func(p string) string {
+		cleaned := filepath.Clean(p)
+		if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+			return resolved
+		}
+		parent, base := filepath.Split(cleaned)
+		if resolvedParent, err := filepath.EvalSymlinks(parent); err == nil {
+			return filepath.Join(resolvedParent, base)
+		}
+		return cleaned
+	}
+	resolvedHome := canonicalPath(string(gotHome))
+	resolvedPwd := canonicalPath(gotPwd)
 	if resolvedHome != resolvedPwd {
 		t.Fatalf("working directory %q does not match isolated temp home %q", resolvedPwd, resolvedHome)
 	}
