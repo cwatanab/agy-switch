@@ -151,7 +151,7 @@ func TestClient_Fetch_DoesNotOverwriteCacheWithIncompleteQuota(t *testing.T) {
 		empty = true
 		info, err := client.Fetch(tok, true)
 		if err == nil {
-			t.Fatal("expected error when /usage returns no quota data")
+			t.Fatal("expected error when agy usage returns no quota data")
 		}
 		if info == nil || info.Gemini5hFraction != 0.75 {
 			t.Fatalf("expected preserved cached quota, got %+v", info)
@@ -265,7 +265,7 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
 	}
 
 	gotArgs, err := os.ReadFile(argsFile)
-	if err != nil || string(gotArgs) != "--output-format\njson\n-p\n/usage\n" {
+	if err != nil || string(gotArgs) != "usage\n--json\n" {
 		t.Fatalf("unexpected agy args: %q (%v)", gotArgs, err)
 	}
 	gotHome, err := os.ReadFile(homeFile)

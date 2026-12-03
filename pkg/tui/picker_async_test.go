@@ -56,7 +56,7 @@ func TestPickerShowsQuotaRefreshError(t *testing.T) {
 	dir := t.TempDir()
 	qc := quota.NewClientWithOptions(&config.Paths{DataDir: dir}, quota.Options{
 		RunUsage: func(context.Context, *profile.Token) ([]byte, *profile.Token, error) {
-			return nil, nil, errors.New("agy /usage failed")
+			return nil, nil, errors.New("agy usage failed")
 		},
 	})
 	cache, err := json.Marshal(map[string]quota.QuotaInfo{

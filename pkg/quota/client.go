@@ -264,7 +264,7 @@ func (c *Client) fetchViaCLI(ctx context.Context, tok *profile.Token) (*QuotaInf
 
 	hasAnyQuota := info.HasGemini || info.HasClaude || info.HasGeminiWeekly || info.HasClaudeWeekly
 	if !hasAnyQuota {
-		return c.cachedFailure(tok.Email, errors.New("agy /usage returned no quota data"))
+		return c.cachedFailure(tok.Email, errors.New("agy usage returned no quota data"))
 	}
 
 	if tok.Email != "" {
@@ -394,7 +394,7 @@ func (c *Client) runAgyUsage(ctx context.Context, tok *profile.Token) ([]byte, *
 	cmdCtx, cmdCancel := context.WithTimeout(ctx, c.timeout)
 	defer cmdCancel()
 
-	stdout, stderr, err := execUsageCommand(cmdCtx, agyBin, []string{"--output-format", "json", "-p", "/usage"}, mergeEnv(os.Environ(), overrides), workDir)
+	stdout, stderr, err := execUsageCommand(cmdCtx, agyBin, []string{"usage", "--json"}, mergeEnv(os.Environ(), overrides), workDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
 			c.invalidateAgyBin(agyBin)
@@ -410,9 +410,9 @@ func (c *Client) runAgyUsage(ctx context.Context, tok *profile.Token) ([]byte, *
 			errMsg = errMsg[:237] + "..."
 		}
 		if errMsg != "" {
-			return nil, nil, fmt.Errorf("agy /usage failed: %w (%s)", err, errMsg)
+			return nil, nil, fmt.Errorf("agy usage failed: %w (%s)", err, errMsg)
 		}
-		return nil, nil, fmt.Errorf("agy /usage failed: %w", err)
+		return nil, nil, fmt.Errorf("agy usage failed: %w", err)
 	}
 
 	var refreshedTok *profile.Token

@@ -41,7 +41,7 @@ In the account picker: `↑`/`↓` navigate (starting on the currently active ac
 
 Switching accounts (`agy-switch` or `agy-switch use`) warns if another `agy` process is still running, and `agy-switch ls` warns if a running `agy` overwrote the live token (which the next `agy` start automatically re-asserts). Startup also performs a cached pre-flight reachability check (`.netcheck`) and warns if Google is unreachable.
 
-Quota checks invoke the official `agy --output-format json -p "/usage"` command (using an isolated temporary home directory on Linux, or serialized OS credential staging/restoration under `accounts.lock` on Windows and macOS) and cache results for 15 minutes (`ls` checks accounts concurrently). Requests share a 15-second deadline and run at most four checks at a time. Adjust these with `--quota-timeout` and `--quota-concurrency`, for example `agy-switch --quota-timeout 30s --quota-concurrency 8`. Closing the picker cancels its pending checks.
+Quota checks invoke the official `agy usage --json` command (using an isolated temporary home directory on Linux, or serialized OS credential staging/restoration under `accounts.lock` on Windows and macOS) and cache results for 15 minutes (`ls` checks accounts concurrently). Requests share a 15-second deadline and run at most four checks at a time. Adjust these with `--quota-timeout` and `--quota-concurrency`, for example `agy-switch --quota-timeout 30s --quota-concurrency 8`. Closing the picker cancels its pending checks.
 
 ## Commands
 

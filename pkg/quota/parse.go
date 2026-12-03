@@ -52,7 +52,7 @@ func parseCLIUsage(raw []byte) (*cliUsageResponse, error) {
 		}
 		if resp.Command.Name != "" || len(resp.Command.Data.Groups) > 0 || resp.Status != "" {
 			if resp.Status != "" && !strings.EqualFold(resp.Status, "SUCCESS") {
-				return nil, fmt.Errorf("agy /usage returned status %q", resp.Status)
+				return nil, fmt.Errorf("agy usage returned status %q", resp.Status)
 			}
 			return &resp, nil
 		}
@@ -68,11 +68,11 @@ func parseCLIUsage(raw []byte) (*cliUsageResponse, error) {
 	}
 	if firstValid != nil {
 		if firstValid.Status != "" && !strings.EqualFold(firstValid.Status, "SUCCESS") {
-			return nil, fmt.Errorf("agy /usage returned status %q", firstValid.Status)
+			return nil, fmt.Errorf("agy usage returned status %q", firstValid.Status)
 		}
 		return firstValid, nil
 	}
-	return nil, fmt.Errorf("agy /usage output contained no JSON object")
+	return nil, fmt.Errorf("agy usage output contained no JSON object")
 }
 
 func normalizeResetTime(raw string) string {
